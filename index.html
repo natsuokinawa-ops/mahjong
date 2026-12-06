@@ -719,10 +719,39 @@ function parseExcel(buffer) {
   }
 
   // ── ゲームデータ抽出 ──────────────────────────────
-  // 開催日ヘッダー行：C列=日付シリアル、D列=小さい連番 or '第XX回'
-  // ゲーム行：E列=1（素点・順位あり）
-  // 付帯行：E列=0、値あり人数=4（ウマ・ヤキトリ・役満祝儀）
-  // 集計行：E列=0、値あり人数≠4 → 除外
+  // 先に全ヘッダー行をスキャンしてrowNo→dateのマップを作成
+  const headerDateMap = {}; // rowNo → dateKey
+  for (let r = 0; r < 1500; r++) {
+    const cCell2 = ws[XLSX.utils.encode_cell({r, c:2})];
+    if (!cCell2 || cCell2.v == null) continue;
+    const cv3 = cCell2.v;
+    const isSerial2  = typeof cv3 === 'number' && cv3 > 40000 && cv3 < 60000;
+    const isDateObj2 = cCell2.t === 'd' && cv3 instanceof Date;
+    if (!isSerial2 && !isDateObj2) continue;
+    const dCell2 = ws[XLSX.utils.encode_cell({r, c:3})];
+    const dv2 = dCell2 ? dCell2.v : null;
+    const isHeader2 =
+      (typeof dv2 === 'string' && dv2.includes('第')) ||
+      (typeof dv2 === 'number' && dv2 >= 1 && dv2 <= 200) ||
+      (typeof dv2 === 'number' && dv2 >= 2020 && dv2 <= 2100);
+    if (!isHeader2) continue;
+    let dd2 = isDateObj2 ? cv3 : new Date(excelEpoch.getTime() + cv3*86400000);
+    headerDateMap[r] = `${dd2.getFullYear()}-`
+      + String(dd2.getMonth()+1).padStart(2,'0') + '-'
+      + String(dd2.getDate()).padStart(2,'0');
+  }
+  // 各行に対して「その行より前で最も近いヘッダー行の日付」を返す関数
+  const headerRows = Object.keys(headerDateMap).map(Number).sort((a,b)=>a-b);
+  function getDateForRow(rowNo) {
+    // rowNoより小さいヘッダー行の中で最大のもの
+    let best = null;
+    for (let i = 0; i < headerRows.length; i++) {
+      if (headerRows[i] < rowNo) best = headerRows[i];
+      else break;
+    }
+    return best !== null ? headerDateMap[best] : null;
+  }
+
   const games = [];
   const daysByPlayerYear = {};
   let currentDateKey = null;
@@ -829,7 +858,9 @@ function parseExcel(buffer) {
         if (isHeader) {
           flushGame();
           let dd = isDateObj ? cv2 : new Date(excelEpoch.getTime() + cv2*86400000);
-          currentDateKey = `${dd.getFullYear()}-${dd.getMonth()+1}-${dd.getDate()}`;
+          currentDateKey = `${dd.getFullYear()}-`
+            + String(dd.getMonth()+1).padStart(2,'0') + '-'
+            + String(dd.getDate()).padStart(2,'0');
         }
       }
     }
@@ -837,12 +868,15 @@ function parseExcel(buffer) {
     const eVal = nv(r, 4);
     const dVal = nv(r, 3);
 
-    if (eVal != null && eVal >= 1 && Number.isInteger(eVal) && dVal && dVal >= 2020 && dVal <= 2100) {
+    const isGameRowByE = eVal != null && eVal >= 1 && Number.isInteger(eVal) && dVal && dVal >= 2020 && dVal <= 2100;
+    // E列空白でもD列が年でゲーム行の場合に対応（Excelの記入漏れ）
+    const isGameRowByD = eVal == null && dVal && dVal >= 2020 && dVal <= 2100;
+    if (isGameRowByE || isGameRowByD) {
       // 前の半荘を確定
       flushGame();
       const year = Math.floor(dVal);
       pendingGame.year = year;
-      pendingGame.date = currentDateKey;
+      pendingGame.date = getDateForRow(r);
       pendingGame.participants = [];
       pendingGame.extraRows = [];
 
@@ -1163,6 +1197,7 @@ function loadFile(file) {
       const buf = new Uint8Array(e.target.result);
       const parsed = parseExcel(buf);
       RAW = parsed.players; YEARS = parsed.years; GAMES = parsed.games || []; PLAYER_ORDER = parsed.playerOrder || Object.keys(RAW);
+
       // localStorageから設定を復元（Excelを読み込んでも設定を維持）
       loadSettingsFromLocal();
       // Elo計算（全期間・反復収束）
@@ -2588,38 +2623,56 @@ function toggleTrendUnranked() {
 function renderTrendCharts() {
   var sec = CUR_TREND_SEC;
 
-  // 対象期間のゲームを日付順に取得
+  // 対象期間のゲームを絞り込み
   var filteredGames = sec === 'TOTAL'
     ? GAMES.slice()
     : GAMES.filter(function(g) { return String(g.year) === String(sec); });
 
-  // 日付でグループ化
+  // 最終的なランキング除外判定（現在のRAWで計算）
+  var finalResult = calcRatings(RAW, sec === 'TOTAL' ? 'TOTAL' : sec);
+  var finalRankedNames = {};
+  (finalResult.ranked || []).forEach(function(d) { finalRankedNames[d.name] = true; });
+  if (TREND_INCLUDE_UNRANKED) {
+    (finalResult.unranked || []).forEach(function(d) { finalRankedNames[d.name] = true; });
+  }
+
+  // 日付でグループ化（dateがないゲームは除外）
   var dayMap = {};
   filteredGames.forEach(function(g) {
-    var key = g.date || ('no-date-' + g.year);
-    if (!dayMap[key]) dayMap[key] = [];
-    dayMap[key].push(g);
+    if (!g.date) return;
+    if (!dayMap[g.date]) dayMap[g.date] = [];
+    dayMap[g.date].push(g);
   });
-  var days = Object.keys(dayMap).sort();
 
+  // 日付順ソート（YYYY-MM-DD形式なので文字列ソートで正しく並ぶ）
+  var days = Object.keys(dayMap).sort(function(a, b) {
+    return new Date(a) - new Date(b);
+  });
   if (days.length === 0) return;
 
-  // 開催日ごとにcalcRatingsを実行して総合スコア・順位を取得
-  // 累積データ構築：その日までのゲームを使って計算
-  var scoreHistory = {}; // {name: [score,...]}
-  var rankHistory  = {}; // {name: [rank,...]}
-  var labels = [];
+  // ラベル（M/D形式）
+  var labels = days.map(function(day) {
+    var m = day.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    return m ? parseInt(m[2]) + '/' + parseInt(m[3]) : day;
+  });
 
-  // その日までの累積ゲームでRAWを再構築
-  var cumulativeGames = [];
-  days.forEach(function(day) {
-    cumulativeGames = cumulativeGames.concat(dayMap[day]);
-    labels.push(day.replace(/^no-date-/, ''));
+  // scoreHistory/rankHistory: {name: {dayIdx: value}}
+  var scoreHistory = {};
+  var rankHistory  = {};
 
-    // 累積ゲームからRAWを再構築
-    var tempRaw = {};
-    cumulativeGames.forEach(function(g) {
-      var ySec = sec === 'TOTAL' ? 'TOTAL' : String(g.year);
+  // 累積RAW
+  var tempRaw = {};
+
+  days.forEach(function(day, dayIdx) {
+    // 今日の参加者セット
+    var todaySet = {};
+    dayMap[day].forEach(function(g) {
+      g.players.forEach(function(p) { todaySet[p.name] = true; });
+    });
+
+    // 今日のゲームをtempRawに加算
+    dayMap[day].forEach(function(g) {
+      var ySec = String(g.year);
       g.players.forEach(function(p) {
         var n = p.name;
         if (!tempRaw[n]) tempRaw[n] = {};
@@ -2635,69 +2688,93 @@ function renderTrendCharts() {
         else if (p.rank===2) s['2着']++;
         else if (p.rank===3) s['3着']++;
         else if (p.rank===4) s['4着']++;
-        s['Ave.Score']    = s['Total Score'] / s['半荘'];
-        s['TOP率']        = s['TOP']  / s['半荘'];
-        s['連対率']       = (s['TOP'] + s['2着']) / s['半荘'];
-        s['4着回避率']    = 1 - s['4着'] / s['半荘'];
+        s['Ave.Score']  = s['Total Score'] / s['半荘'];
+        s['TOP率']      = s['TOP'] / s['半荘'];
+        s['連対率']     = (s['TOP'] + s['2着']) / s['半荘'];
+        s['4着回避率']  = 1 - s['4着'] / s['半荘'];
       });
     });
-    // TOTAL追加
-    if (sec !== 'TOTAL') {
-      Object.keys(tempRaw).forEach(function(n) {
-        tempRaw[n]['TOTAL'] = tempRaw[n][sec] || {};
+
+    // TOTALセクション再集計
+    Object.keys(tempRaw).forEach(function(n) {
+      var tot = {
+        '参加日数':0,'半荘':0,'Total Score':0,'Ave.Score':0,
+        'TOP':0,'2着':0,'3着':0,'4着':0,'TOP率':0,'連対率':0,'4着回避率':0,
+        'Rank Rating':0,'役満':0,'ヤキトリ':0
+      };
+      Object.keys(tempRaw[n]).filter(function(k){return k!=='TOTAL';}).forEach(function(y) {
+        var s = tempRaw[n][y];
+        tot['半荘']        += s['半荘']||0;
+        tot['Total Score'] += s['Total Score']||0;
+        tot['TOP']  += s['TOP']||0;
+        tot['2着']  += s['2着']||0;
+        tot['3着']  += s['3着']||0;
+        tot['4着']  += s['4着']||0;
       });
-    }
+      if (tot['半荘'] > 0) {
+        tot['Ave.Score']  = tot['Total Score'] / tot['半荘'];
+        tot['TOP率']      = tot['TOP'] / tot['半荘'];
+        tot['連対率']     = (tot['TOP'] + tot['2着']) / tot['半荘'];
+        tot['4着回避率']  = 1 - tot['4着'] / tot['半荘'];
+      }
+      tempRaw[n]['TOTAL'] = tot;
+    });
 
     // calcRatings実行
-    var result = calcRatings(tempRaw, sec === 'TOTAL' ? 'TOTAL' : sec);
-    var allPlayers = (result.ranked || []).concat(
-      TREND_INCLUDE_UNRANKED ? (result.unranked || []) : []
-    );
-    var byFinal = allPlayers.slice().sort(function(a,b){return b.final-a.final;});
+    var calcSec = sec === 'TOTAL' ? 'TOTAL' : sec;
+    var result = calcRatings(tempRaw, calcSec);
+    var allRanked   = result.ranked   || [];
+    var allUnranked = TREND_INCLUDE_UNRANKED ? (result.unranked || []) : [];
+    var allPlayers  = allRanked.concat(allUnranked);
+    var byFinal = allPlayers.slice().sort(function(a,b){return b.final - a.final;});
 
+    // 今日参加した人のみ記録（最終除外対象は除く）
     allPlayers.forEach(function(d) {
-      if (!scoreHistory[d.name]) scoreHistory[d.name] = [];
-      if (!rankHistory[d.name])  rankHistory[d.name]  = [];
+      if (!todaySet[d.name]) return;
+      if (!finalRankedNames[d.name]) return;
+      if (!scoreHistory[d.name]) scoreHistory[d.name] = {};
+      if (!rankHistory[d.name])  rankHistory[d.name]  = {};
       var rankPos = byFinal.findIndex(function(x){return x.name===d.name;}) + 1;
-      scoreHistory[d.name].push(Math.round(d.final * 10) / 10);
-      rankHistory[d.name].push(rankPos);
+      scoreHistory[d.name][dayIdx] = Math.round(d.final * 10) / 10;
+      rankHistory[d.name][dayIdx]  = rankPos;
     });
   });
 
-  // 全プレイヤー名（最終スコアの高い順）
+  // 最終スコアの高い順
   var names = Object.keys(scoreHistory).sort(function(a, b) {
     var sa = scoreHistory[a]; var sb = scoreHistory[b];
-    var va = sa.length ? sa[sa.length-1] : 0;
-    var vb = sb.length ? sb[sb.length-1] : 0;
+    var keysA = Object.keys(sa).map(Number);
+    var keysB = Object.keys(sb).map(Number);
+    var va = keysA.length ? sa[Math.max.apply(null, keysA)] : 0;
+    var vb = keysB.length ? sb[Math.max.apply(null, keysB)] : 0;
     return vb - va;
   });
 
-  // COLORSをプレイヤー数分に拡張
   var palette = [
     '#f5c842','#42e8a0','#ff7043','#a042e8','#4290e8','#00bcd4',
     '#e84260','#8bc34a','#ff9800','#9c27b0','#03a9f4','#f06292',
     '#aed581','#4dd0e1','#ffb74d','#ce93d8','#80cbc4','#ef9a9a',
-    '#fff176','#b0bec5'
+    '#fff176','#b0bec5','#80deea','#ffcc80','#bcaaa4','#eeeeee',
+    '#f48fb1','#a5d6a7','#90caf9','#ce93d8','#ffab91','#80cbc4'
   ];
 
-  // チャート描画
   function makeDatasets(history) {
     return names.map(function(name, i) {
-      var data = history[name] || [];
-      // 初参加日より前はnull、初参加日以降はデータを詰める
-      var startIdx = labels.length - data.length; // 先頭のnull数
-      var padded = new Array(labels.length).fill(null);
-      data.forEach(function(v, idx) { padded[startIdx + idx] = v; });
+      var dataMap = history[name] || {};
+      var padded = labels.map(function(_, idx) {
+        return dataMap.hasOwnProperty(idx) ? dataMap[idx] : null;
+      });
+      var nonNullCount = padded.filter(function(v){return v!==null;}).length;
       return {
         label: name,
         data: padded,
         borderColor: palette[i % palette.length],
         backgroundColor: 'transparent',
         borderWidth: 2,
-        pointRadius: data.length > 20 ? 2 : 4,
+        pointRadius: nonNullCount > 20 ? 2 : 4,
         pointHoverRadius: 6,
         tension: 0.3,
-        spanGaps: false, // 途切れはつなげない
+        spanGaps: true,
       };
     });
   }
@@ -2714,60 +2791,36 @@ function renderTrendCharts() {
       tooltip: { backgroundColor: '#1a1a2e', titleColor: '#f5c842', bodyColor: '#e2e2f0' }
     },
     scales: {
-      x: {
-        ticks: { color: '#aaaacc', font: { size: 10 }, maxRotation: 45 },
-        grid:  { color: '#1a1a26' }
-      },
-      y: {
-        ticks: { color: '#aaaacc', font: { size: 10 } },
-        grid:  { color: '#2a2a40' }
-      }
+      x: { ticks: { color: '#aaaacc', font: { size: 10 }, maxRotation: 45 }, grid: { color: '#1a1a26' } },
+      y: { ticks: { color: '#aaaacc', font: { size: 10 } }, grid: { color: '#2a2a40' } }
     }
   };
 
-  // スコアチャート
   if (trendScoreChartInst) { trendScoreChartInst.destroy(); trendScoreChartInst = null; }
   var scoreCtx = document.getElementById('trendScoreChart');
   if (scoreCtx) {
     trendScoreChartInst = new Chart(scoreCtx, {
       type: 'line',
       data: { labels: labels, datasets: makeDatasets(scoreHistory) },
-      options: Object.assign({}, commonOptions, {
-        scales: Object.assign({}, commonOptions.scales, {
-          y: Object.assign({}, commonOptions.scales.y, {
-            title: { display: true, text: '総合スコア', color: '#aaaacc' }
-          })
-        })
-      })
+      options: JSON.parse(JSON.stringify(commonOptions))
     });
   }
 
-  // 順位チャート
   if (trendRankChartInst) { trendRankChartInst.destroy(); trendRankChartInst = null; }
   var rankCtx = document.getElementById('trendRankChart');
   if (rankCtx) {
+    var rankOpts = JSON.parse(JSON.stringify(commonOptions));
+    rankOpts.scales.y.reverse = true;
+    rankOpts.scales.y.min = 1;
+    rankOpts.scales.y.ticks.stepSize = 1;
     trendRankChartInst = new Chart(rankCtx, {
       type: 'line',
       data: { labels: labels, datasets: makeDatasets(rankHistory) },
-      options: Object.assign({}, commonOptions, {
-        scales: Object.assign({}, commonOptions.scales, {
-          y: Object.assign({}, commonOptions.scales.y, {
-            reverse: true,
-            min: 1,
-            ticks: Object.assign({}, commonOptions.scales.y.ticks, { stepSize: 1 }),
-            title: { display: true, text: '順位', color: '#aaaacc' }
-          })
-        })
-      })
+      options: rankOpts
     });
   }
 }
 
-
-// ════════════════════════════════════════════════
-// SETTINGS PERSISTENCE (localStorage)
-// ════════════════════════════════════════════════
-const SETTINGS_KEY = 'mahjong_ranking_settings';
 
 function saveSettingsToLocal() {
   try {
