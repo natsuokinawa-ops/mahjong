@@ -564,7 +564,7 @@ h1 em{color:var(--gold);font-style:normal;}
             <div class="weight-label">閾値（総半荘数に対する%）</div>
             <div class="weight-input-row">
               <button class="weight-ud" onclick="adjustExcl('pct',-1)">▼</button>
-              <input type="number" class="weight-val" id="exclPct" value="2" min="0" max="50" style="width:54px;" oninput="onExclInput()">
+              <input type="number" class="weight-val" id="exclPct" value="2" min="0" max="50" step="0.1" style="width:60px;" oninput="onExclInput()">
               <button class="weight-ud" onclick="adjustExcl('pct',1)">▲</button>
               <span class="weight-pct">%</span>
             </div>
@@ -1350,6 +1350,7 @@ function renderRanking() {
       {name:'平均スコア',      val:(d['Ave.Score']??0).toFixed(2),    unit:'pt', norm:d.norms['Ave.Score']},
       {name:'合計スコア',      val:d['Total Score']??'-',             unit:'pt', norm:d.norms['TotalScore']},
       {name:'信頼補正',        val:(d.cred*100).toFixed(0),           unit:'%',  norm:d.cred*100},
+      {name:'補正前スコア',    val:d.weighted.toFixed(1),             unit:'',   norm:d.weighted},
       {name:'役満',            val:d['役満']??0,                      unit:'回', norm:null},
       {name:'ヤキトリ',        val:d['ヤキトリ']??0,                  unit:'回', norm:null},
     ];
@@ -1704,7 +1705,12 @@ function applyWeights() {
 function adjustExcl(type, delta) {
   const ids = {pct:'exclPct', days:'exclDays', hanso:'exclHanso'};
   const el = document.getElementById(ids[type]);
-  el.value = Math.max(0, (parseInt(el.value)||0) + delta);
+  if (type === 'pct') {
+    // %は0.1刻み（小数の誤差を丸める）
+    el.value = Math.max(0, Math.round(((parseFloat(el.value)||0) + delta * 0.1) * 10) / 10);
+  } else {
+    el.value = Math.max(0, (parseInt(el.value)||0) + delta);
+  }
   onExclInput();
 }
 
@@ -1738,7 +1744,7 @@ function initCred() {
 }
 
 function onExclInput() {
-  const pct   = parseInt(document.getElementById('exclPct').value)   || 0;
+  const pct   = parseFloat(document.getElementById('exclPct').value) || 0;
   const days  = parseInt(document.getElementById('exclDays').value)  || 0;
   const hanso = parseInt(document.getElementById('exclHanso').value) || 0;
   document.getElementById('exclPreview').innerHTML =
@@ -1748,7 +1754,7 @@ function onExclInput() {
 }
 
 function applyExcl() {
-  EXCL_PCT   = parseInt(document.getElementById('exclPct').value)   || 0;
+  EXCL_PCT   = parseFloat(document.getElementById('exclPct').value) || 0;
   EXCL_DAYS  = parseInt(document.getElementById('exclDays').value)  || 0;
   EXCL_HANSO = parseInt(document.getElementById('exclHanso').value) || 0;
   applyRankSection(CUR_RANK_SEC);
@@ -1894,7 +1900,7 @@ function switchTab(id) {
       updateSummary();
     }
     // 除外条件反映
-    EXCL_PCT   = parseInt(document.getElementById('exclPct')?.value)   || EXCL_PCT;
+    EXCL_PCT   = parseFloat(document.getElementById('exclPct')?.value) || EXCL_PCT;
     EXCL_DAYS  = parseInt(document.getElementById('exclDays')?.value)  || EXCL_DAYS;
     EXCL_HANSO = parseInt(document.getElementById('exclHanso')?.value) || EXCL_HANSO;
     const _t75  = parseInt(document.getElementById('credT75')?.value);
@@ -2002,7 +2008,7 @@ async function publishToGitHub() {
       .replace("\uD83D\uDCC5 \u6700\u7D42\u5B9F\u65BD\u65E5\uFF1A", "").trim();
 
     // 公開前にUIから最新の設定値を読み取る
-    var _ep = parseInt(document.getElementById('exclPct')?.value);   if (_ep != null && !isNaN(_ep)) EXCL_PCT   = _ep;
+    var _ep = parseFloat(document.getElementById('exclPct')?.value);   if (_ep != null && !isNaN(_ep)) EXCL_PCT   = _ep;
     var _ed = parseInt(document.getElementById('exclDays')?.value);  if (_ed != null && !isNaN(_ed)) EXCL_DAYS  = _ed;
     var _eh = parseInt(document.getElementById('exclHanso')?.value); if (_eh != null && !isNaN(_eh)) EXCL_HANSO = _eh;
     var _t75  = parseInt(document.getElementById('credT75')?.value);  if (_t75  != null && !isNaN(_t75))  CRED_T75  = _t75;
