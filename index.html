@@ -564,7 +564,7 @@ h1 em{color:var(--gold);font-style:normal;}
             <div class="weight-label">閾値（総半荘数に対する%）</div>
             <div class="weight-input-row">
               <button class="weight-ud" onclick="adjustExcl('pct',-1)">▼</button>
-              <input type="number" class="weight-val" id="exclPct" value="2" min="0" max="50" step="0.1" style="width:60px;" oninput="onExclInput()">
+              <input type="number" class="weight-val" id="exclPct" value="2.4" min="0" max="50" step="0.1" style="width:60px;" oninput="onExclInput()">
               <button class="weight-ud" onclick="adjustExcl('pct',1)">▲</button>
               <span class="weight-pct">%</span>
             </div>
@@ -1074,7 +1074,7 @@ function normG(val, m) {
 }
 
 // 除外条件（変更可能）
-let EXCL_PCT  = 2;   // 総半荘数に対する閾値%
+let EXCL_PCT  = 2.4; // 総半荘数に対する閾値%
 let EXCL_DAYS = 3;   // 救済条件：参加日数
 let EXCL_HANSO = 10; // 救済条件：半荘回数
 let CRED_T75  = 20;  // 信頼度75%到達局数
@@ -1344,12 +1344,12 @@ function renderRanking() {
       {name:'半荘数',          val:(d['半荘']??'-')+'（'+(d['参加日数']??0)+'日）', unit:'', norm:null},
       {name:'Elo rating',      val:Math.round(d.elo).toString(),      unit:'',   norm:d.norms['Elo']},
       {name:'平均着順',        val:(d.avgRank??0).toFixed(2),         unit:'位', norm:null},
-      {name:'TOP率',           val:((d['TOP率']??0)*100).toFixed(1),  unit:'%',  norm:d.norms['TOP率']},
-      {name:'4着回避率',       val:((d['4着回避率']??0)*100).toFixed(1), unit:'%', norm:d.norms['4着回避率']},
-      {name:'連対率',          val:((d['連対率']??0)*100).toFixed(1), unit:'%',  norm:d.norms['連対率']},
-      {name:'平均スコア',      val:(d['Ave.Score']??0).toFixed(2),    unit:'pt', norm:d.norms['Ave.Score']},
-      {name:'合計スコア',      val:d['Total Score']??'-',             unit:'pt', norm:d.norms['TotalScore']},
-      {name:'信頼補正',        val:(d.cred*100).toFixed(0),           unit:'%',  norm:d.cred*100},
+      {name:'TOP率',           val:((d['TOP率']??0)*100).toFixed(1),  unit:'%',  norm:d.norms['TOP率'], sub:(d['TOP']??0)+'/'+(d['半荘']??0)},
+      {name:'4着回避率',       val:((d['4着回避率']??0)*100).toFixed(1), unit:'%', norm:d.norms['4着回避率'], sub:((d['半荘']??0)-(d['4着']??0))+'/'+(d['半荘']??0)},
+      {name:'連対率',          val:((d['連対率']??0)*100).toFixed(1), unit:'%',  norm:d.norms['連対率'], sub:((d['TOP']??0)+(d['2着']??0))+'/'+(d['半荘']??0)},
+      {name:'平均スコア',      val:(d['Ave.Score']??0).toFixed(2),    unit:'pt', norm:d.norms['Ave.Score'], sub:(d['Total Score']??0)+'/'+(d['半荘']??0)},
+      {name:'合計スコア',      val:d['Total Score']??'-',             unit:'pt', norm:null},
+      {name:'信頼補正',        val:(d.cred*100).toFixed(0),           unit:'%',  norm:d.cred*100, sub:Math.min(d['半荘']??0, CRED_T100)+'/'+CRED_T100+'局'},
       {name:'補正前スコア',    val:d.weighted.toFixed(1),             unit:'',   norm:d.weighted},
       {name:'役満',            val:d['役満']??0,                      unit:'回', norm:null},
       {name:'ヤキトリ',        val:d['ヤキトリ']??0,                  unit:'回', norm:null},
@@ -1381,7 +1381,7 @@ function renderRanking() {
         ${details.map(s=>`<div class="detail-stat">
           <div class="detail-stat-name">${s.name}</div>
           <div class="detail-stat-val">${s.val}<span class="detail-stat-unit">${s.unit}</span></div>
-          ${s.norm!=null?`<div class="detail-bar"><div class="detail-bar-fill" style="width:${Math.max(0,s.norm).toFixed(0)}%"></div></div><div class="detail-stat-norm">${s.norm.toFixed(0)}/100</div>`:''}
+          ${s.norm!=null?`<div class="detail-bar"><div class="detail-bar-fill" style="width:${Math.max(0,s.norm).toFixed(0)}%"></div></div><div class="detail-stat-norm">${s.sub!==undefined?s.sub:s.norm.toFixed(0)+'/100'}</div>`:''}
         </div>`).join('')}
       </div>`;
     el.addEventListener('click', ()=>el.classList.toggle('expanded'));
@@ -1417,11 +1417,11 @@ function renderRanking() {
         </div>`).join('');
       const detailStats=[
         {name:'Elo rating', val:Math.round(d.elo),                        unit:'',  norm:d.norms['Elo']},
-        {name:'TOP率',      val:((d['TOP率']??0)*100).toFixed(1),         unit:'%', norm:d.norms['TOP率']},
-        {name:'4着回避率',  val:((d['4着回避率']??0)*100).toFixed(1),     unit:'%', norm:d.norms['4着回避率']},
-        {name:'Ave.Score',  val:(d['Ave.Score']??0).toFixed(2),           unit:'pt',norm:d.norms['Ave.Score']},
-        {name:'TotalScore', val:d['Total Score']??0,                      unit:'pt',norm:d.norms['TotalScore']},
-        {name:'連対率',     val:((d['連対率']??0)*100).toFixed(1),        unit:'%', norm:d.norms['連対率']},
+        {name:'TOP率',      val:((d['TOP率']??0)*100).toFixed(1),         unit:'%', norm:d.norms['TOP率'], sub:(d['TOP']??0)+'/'+(d['半荘']??0)},
+        {name:'4着回避率',  val:((d['4着回避率']??0)*100).toFixed(1),     unit:'%', norm:d.norms['4着回避率'], sub:((d['半荘']??0)-(d['4着']??0))+'/'+(d['半荘']??0)},
+        {name:'Ave.Score',  val:(d['Ave.Score']??0).toFixed(2),           unit:'pt',norm:d.norms['Ave.Score'], sub:(d['Total Score']??0)+'/'+(d['半荘']??0)},
+        {name:'TotalScore', val:d['Total Score']??0,                      unit:'pt',norm:null},
+        {name:'連対率',     val:((d['連対率']??0)*100).toFixed(1),        unit:'%', norm:d.norms['連対率'], sub:((d['TOP']??0)+(d['2着']??0))+'/'+(d['半荘']??0)},
         {name:'参加日数',   val:d['参加日数']??0,                         unit:'日',norm:null},
         {name:'半荘数',     val:d['半荘']??0,                             unit:'局',norm:null},
         {name:'役満',       val:d['役満']??0,                             unit:'回',norm:null},
@@ -1448,7 +1448,7 @@ function renderRanking() {
             ${detailStats.map(s=>`<div class="detail-stat">
               <div class="detail-stat-name">${s.name}</div>
               <div class="detail-stat-val">${s.val}<span class="detail-stat-unit">${s.unit}</span></div>
-              ${s.norm!=null?`<div class="detail-bar"><div class="detail-bar-fill" style="width:${Math.max(0,s.norm).toFixed(0)}%"></div></div><div class="detail-stat-norm">${s.norm.toFixed(0)}/100</div>`:''}
+              ${s.norm!=null?`<div class="detail-bar"><div class="detail-bar-fill" style="width:${Math.max(0,s.norm).toFixed(0)}%"></div></div><div class="detail-stat-norm">${s.sub!==undefined?s.sub:s.norm.toFixed(0)+'/100'}</div>`:''}
             </div>`).join('')}
           </div>
         </div>`;
